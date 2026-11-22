@@ -59,7 +59,7 @@ curl -fsSL https://raw.githubusercontent.com/notabotsl/ha_one_click_install/main
 | `--https-email EMAIL` | Email for Let's Encrypt expiry notices (optional) |
 | `--no-https` | Remove the HTTPS proxy |
 | `--update` | Pull newer images during this run |
-| `--branch NAME` | Install from another branch |
+| `--branch NAME` | Install from another branch (remembered by later runs; `--branch main` to go back) |
 | `-- <ansible args>` | Pass the rest to `ansible-playbook`, e.g. `-- -e ha_admin_user=me -v` |
 
 Options are saved to `/etc/ha-stack/config.yml`, so re-runs keep them. Every
