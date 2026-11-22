@@ -21,6 +21,7 @@ Then open `http://<machine-ip>:8123` and create your Home Assistant account.
 | **HACS** | Home Assistant Community Store (custom integrations/cards) | in HA |
 | Matter server *(optional)* | Matter/Thread controller for HA | `ws://:5580/ws` |
 | code-server *(optional)* | VS Code in the browser for editing configs | `:8443` |
+| Caddy *(optional)* | HTTPS for Home Assistant with an automatic Let's Encrypt certificate | `:8443` |
 
 Host extras: Docker CE from the official repository with container log rotation,
 Bluetooth (BlueZ), Avahi/mDNS, unattended security upgrades, ModemManager disabled
@@ -53,6 +54,10 @@ curl -fsSL https://raw.githubusercontent.com/notabotsl/ha_one_click_install/main
 | `--zigbee-adapter TYPE` | `zstack`, `ember`, `deconz`, `zigate` or `zboss` |
 | `--no-zigbee` / `--no-nodered` / `--no-esphome` / `--no-hacs` / `--no-backup` | Leave out that component |
 | `--with-matter` / `--with-code-server` | Add that component |
+| `--https DOMAIN` | Serve Home Assistant on `https://DOMAIN:8443` (see [HTTPS](#https-with-your-own-domain)) |
+| `--https-port PORT` / `--https-challenge TYPE` / `--acme-dns-server URL` | HTTPS options, see below |
+| `--https-email EMAIL` | Email for Let's Encrypt expiry notices (optional) |
+| `--no-https` | Remove the HTTPS proxy |
 | `--update` | Pull newer images during this run |
 | `--branch NAME` | Install from another branch |
 | `-- <ansible args>` | Pass the rest to `ansible-playbook`, e.g. `-- -e ha_admin_user=me -v` |
@@ -108,6 +113,67 @@ and frontend settings come from `secrets/zigbee2mqtt.env` and always override it
 **Back up `zigbee2mqtt/data`**: if you lose the network key, you have to re-pair
 every device.
 
+## HTTPS with your own domain
+
+Home Assistant can be served on `https://home.example.com:8443` through a Caddy
+reverse proxy that gets and renews a Let's Encrypt certificate by itself.
+
+By default Let's Encrypt checks domain ownership through DNS
+([acme-dns](https://github.com/joohoi/acme-dns)), so **no inbound port is needed
+for certificates** and ports 80/443 can stay closed. It works with any dynamic DNS
+service, even one without an API, as long as you have a domain where you can add
+CNAME records.
+
+1. Give the HA machine a fixed LAN IP (a DHCP reservation on the router).
+2. Run:
+
+   ```bash
+   sudo ha-stack reconfigure --https home.example.com --https-port 8443
+   ```
+
+   This registers an acme-dns account once (saved in `secrets/acme-dns.json`),
+   builds a Caddy image with the acme-dns plugin, and prints the DNS records to add.
+   Caddy stays off until they exist; everything else installs normally.
+3. Add the two records at the DNS host of your domain:
+
+   ```text
+   home.example.com.                  CNAME  yourname.your-ddns.net.
+   _acme-challenge.home.example.com.  CNAME  <id>.auth.acme-dns.io.
+   ```
+
+4. On the router, forward **TCP 8443** to the HA machine's port 8443.
+5. Run the same `reconfigure` command again. Caddy starts and gets the certificate.
+6. In Home Assistant, go to **Settings → System → Network** and set the Internet
+   URL to `https://home.example.com:8443`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ha_https_domain` (`--https`) | empty | Hostname to serve; empty = no HTTPS |
+| `ha_https_port` (`--https-port`) | `8443` | Port Caddy listens on and the router forwards |
+| `ha_https_challenge` (`--https-challenge`) | `acme-dns` | `http` = classic validation; needs 80+443 forwarded and port 443 |
+| `ha_acme_dns_server` (`--acme-dns-server`) | `https://auth.acme-dns.io` | Use your own acme-dns instance if you prefer |
+| `ha_https_ip_ban` | `true` | Ban IPs after 5 failed HA logins |
+
+The playbook adds a managed `http:` block to `homeassistant/configuration.yaml`
+(`use_x_forwarded_for` and `trusted_proxies` for 127.0.0.1, plus IP banning). If
+that file already has its own `http:` section, the run stops and asks you to remove
+it. `http://<ip>:8123` keeps working on the LAN. `--no-https` removes it all.
+
+Troubleshooting:
+
+- `sudo ha-stack logs caddy` shows certificate errors. Check that
+  `dig CNAME _acme-challenge.home.example.com` returns the acme-dns name.
+- Nothing reaches the machine from outside: compare the router's WAN IP with
+  `curl ifconfig.me`. If they differ, your ISP uses CGNAT and port forwarding can't
+  work; use Tailscale or Nabu Casa instead.
+- The URL fails at home but works on mobile data: the router doesn't support NAT
+  loopback. Add a local DNS entry pointing `home.example.com` at the LAN IP. Caddy
+  listens on the same port on the LAN, so the same URL then works everywhere.
+
+This exposes Home Assistant to the internet. Use a strong password and turn on
+multi-factor authentication in your HA profile. The other web UIs (Node-RED,
+ESPHome, Zigbee2MQTT) stay LAN-only.
+
 ## Remote provisioning
 
 You can also run the playbook from your workstation:
@@ -128,6 +194,7 @@ ansible-playbook -i inventory/remote.yml site.yml -K
 ├── zigbee2mqtt/data/
 ├── nodered/                 # settings.js is managed; flows are yours
 ├── esphome/  matter/  code-server/
+├── caddy/{etc,data,config,build}  # HTTPS proxy (data holds the certificates)
 └── secrets/                 # credentials.yml, *.env (root only, 0600)
 /etc/ha-stack/config.yml     # your settings
 /var/backups/ha-stack/       # daily archives (7 kept by default)
@@ -136,8 +203,10 @@ ansible-playbook -i inventory/remote.yml site.yml -K
 ## Backups and restore
 
 `ha-stack-backup.timer` runs daily at 03:30. It archives `/opt/ha-stack`, including
-the secrets, and takes a consistent `sqlite3 .backup` copy of the HA database. To
-restore:
+the secrets, and takes a consistent `sqlite3 .backup` copy of the HA database. Every
+installer run (`install.sh`, `ha-stack reconfigure`) also takes a backup first when
+a stack already exists (`ha_backup_before_changes: false` turns that off). Both count
+towards the 7 archives kept. To restore:
 
 ```bash
 sudo ha-stack stop
@@ -156,7 +225,9 @@ a good second layer.
   allow anonymous clients.
 - Docker-published ports bypass `ufw`/`iptables` INPUT rules. Keep this machine on
   a trusted LAN and use a VPN (WireGuard/Tailscale) or Nabu Casa for remote access.
-  Don't port-forward these services.
+  Don't port-forward these services. The one exception is the port of the
+  optional [HTTPS proxy](#https-with-your-own-domain), which only exposes
+  Home Assistant.
 - Home Assistant runs `privileged` with host networking, as the official
   container docs recommend for USB and Bluetooth.
 

@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+# Caddy with the acme-dns DNS provider, built by `docker compose build caddy`.
+FROM {{ ha_image_caddy_builder }} AS builder
+RUN xcaddy build --with github.com/caddy-dns/acmedns
+
+FROM {{ ha_image_caddy }}
+COPY --from=builder /usr/bin/caddy /usr/bin/caddy

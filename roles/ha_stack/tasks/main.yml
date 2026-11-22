@@ -1,4 +1,20 @@
 ---
+- name: Look for an existing stack and the backup script
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ ha_stack_dir }}/compose.yml"
+    - /usr/local/sbin/ha-stack-backup
+  register: _prechange
+
+- name: Back up the existing stack before changing it
+  ansible.builtin.command: /usr/local/sbin/ha-stack-backup
+  when:
+    - ha_backup_before_changes | bool
+    - _prechange.results | map(attribute='stat.exists') is all
+    - not ansible_check_mode
+  changed_when: true
+
 - name: Create stack directories
   ansible.builtin.file:
     path: "{{ ha_stack_dir }}/{{ item.path }}"
@@ -23,6 +39,9 @@
 
 - name: Home Assistant
   ansible.builtin.import_tasks: homeassistant.yml
+
+- name: HTTPS reverse proxy
+  ansible.builtin.import_tasks: https.yml
 
 - name: Mosquitto
   ansible.builtin.include_tasks: mosquitto.yml
@@ -75,6 +94,24 @@
     dest: "{{ ha_stack_dir }}/compose.yml"
     mode: "0644"
     validate: docker compose --project-directory {{ ha_stack_dir }} -f %s config --quiet
+
+- name: Check for the locally built Caddy image
+  ansible.builtin.command: docker image inspect --format '{{ '{{.Id}}' }}' ha-stack/caddy-acmedns:local
+  register: _caddy_image
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - ha_caddy_enabled | bool
+    - ha_https_challenge == 'acme-dns'
+
+- name: Build Caddy with the acme-dns plugin (a few minutes the first time)
+  ansible.builtin.command: docker compose --project-directory {{ ha_stack_dir }} build --pull caddy
+  when:
+    - ha_caddy_enabled | bool
+    - ha_https_challenge == 'acme-dns'
+    - _caddy_image.rc != 0 or _caddy_dockerfile is changed or ha_update_images | bool
+  changed_when: true
 
 - name: Start the stack
   community.docker.docker_compose_v2:

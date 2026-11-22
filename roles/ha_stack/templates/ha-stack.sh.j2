@@ -35,7 +35,8 @@ case "$cmd" in
   start|up)     compose up -d ;;
   stop|down)    compose stop ;;
   update)
-    compose pull
+    compose pull --ignore-buildable
+    compose build --pull            # rebuilds locally built images (Caddy + acme-dns)
     compose up -d --remove-orphans
     docker image prune -f ;;
   backup)

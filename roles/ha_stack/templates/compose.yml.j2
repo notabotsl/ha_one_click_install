@@ -123,6 +123,26 @@ services:
       - ./esphome:/config/workspace/esphome
 {% endif %}
 {% endif %}
+{% if ha_caddy_enabled | default(false) | bool %}
+
+  caddy:
+{% if ha_https_challenge == 'acme-dns' %}
+    image: ha-stack/caddy-acmedns:local
+    build: ./caddy/build        # Caddy + acme-dns plugin
+    env_file: ./secrets/caddy.env
+{% else %}
+    image: {{ ha_image_caddy }}
+{% endif %}
+    container_name: caddy
+    restart: unless-stopped
+    network_mode: host          # listens on :{{ ha_https_port }}, proxies to HA on 127.0.0.1:8123
+    environment:
+      TZ: {{ ha_tz }}
+    volumes:
+      - ./caddy/etc:/etc/caddy:ro
+      - ./caddy/data:/data      # certificates and ACME account
+      - ./caddy/config:/config
+{% endif %}
 
 networks:
   ha:

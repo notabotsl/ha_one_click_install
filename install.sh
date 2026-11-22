@@ -53,6 +53,14 @@ Options (persisted to /etc/ha-stack/config.yml):
   --no-backup             Do not install the daily backup timer
   --with-matter           Deploy the Matter server
   --with-code-server      Deploy code-server (VS Code in the browser)
+  --https DOMAIN          Serve Home Assistant on https://DOMAIN:PORT via Caddy with
+                          a Let's Encrypt certificate (see README, "HTTPS")
+  --https-port PORT       Port Caddy listens on and the router forwards (default 8443)
+  --https-challenge TYPE  acme-dns (default: DNS CNAME, no open ports needed) or
+                          http (needs ports 80+443 forwarded, port must be 443)
+  --acme-dns-server URL   acme-dns server (default: https://auth.acme-dns.io)
+  --https-email EMAIL     Email for Let's Encrypt expiry notices (optional)
+  --no-https              Remove the HTTPS proxy again
 
 One-shot options:
   --update                Pull newer container images during this run
@@ -83,6 +91,12 @@ while [[ $# -gt 0 ]]; do
     --no-backup)       SETTINGS[ha_backup_enabled]=false ;;
     --with-matter)     SETTINGS[ha_matter_enabled]=true ;;
     --with-code-server) SETTINGS[ha_codeserver_enabled]=true ;;
+    --https)           SETTINGS[ha_https_domain]="${2:?}"; shift ;;
+    --https-port)      SETTINGS[ha_https_port]="${2:?}"; shift ;;
+    --https-challenge) SETTINGS[ha_https_challenge]="${2:?}"; shift ;;
+    --acme-dns-server) SETTINGS[ha_acme_dns_server]="${2:?}"; shift ;;
+    --https-email)     SETTINGS[ha_https_email]="${2:?}"; shift ;;
+    --no-https)        SETTINGS[ha_https_domain]="" ;;
     --update)          EXTRA_ARGS+=(-e ha_update_images=true) ;;
     --local)           LOCAL_MODE=1 ;;
     --no-pull)         UPDATE_SRC=0 ;;
