@@ -25,11 +25,24 @@
         {%- elif d is search('(?i)(Dongle_Plus|Dongle-P|Texas_Instruments|CC26|CC13|SLZB-06|TubesZB)') -%}zstack
         {%- endif -%}
 
+# A coordinator can only be used by one program. If Home Assistant's own ZHA
+# integration already uses it, starting Zigbee2MQTT would fight ZHA for the
+# serial port and re-form the Zigbee network, orphaning every paired device.
+- name: Check whether Home Assistant's ZHA integration is set up
+  ansible.builtin.command:
+    argv: [grep, -q, '"domain": *"zha"', "{{ ha_stack_dir }}/homeassistant/.storage/core.config_entries"]
+  register: _zha_configured
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
 - name: Decide whether to deploy Zigbee2MQTT
   ansible.builtin.set_fact:
     ha_z2m_enabled: >-
       {{ (ha_zigbee2mqtt_enabled | string | lower) not in ['false', 'no', 'off', '0']
-         and ha_zigbee_device | length > 0 }}
+         and ha_zigbee_device | length > 0
+         and ((ha_zigbee2mqtt_enabled | string | lower) in ['true', 'yes', 'on', '1']
+              or _zha_configured.rc != 0) }}
 
 - name: Fail when Zigbee2MQTT is forced on but no coordinator was found
   ansible.builtin.fail:
@@ -46,4 +59,6 @@
       {{ ('Zigbee coordinator: ' ~ ha_zigbee_device ~ ' (adapter: '
           ~ (ha_zigbee_adapter or 'auto') ~ ')')
          if ha_z2m_enabled | bool else
-         'No Zigbee coordinator found - Zigbee2MQTT will not be deployed. Plug one in and run: sudo ha-stack reconfigure' }}
+         ('Home Assistant ZHA already uses the Zigbee coordinator - Zigbee2MQTT will not be deployed (set ha_zigbee2mqtt_enabled: true to override)'
+          if ha_zigbee_device | length > 0 and _zha_configured.rc == 0 else
+          'No Zigbee coordinator found - Zigbee2MQTT will not be deployed. Plug one in and run: sudo ha-stack reconfigure') }}

@@ -107,6 +107,11 @@ ZBDongle-P/CC2652 → `zstack`, ConBee → `deconz`). If it finds no stick and
 `ha_zigbee2mqtt_enabled` is `auto` (the default), Zigbee2MQTT is skipped. Plug the
 stick in and run `sudo ha-stack reconfigure` to add it.
 
+If Home Assistant's built-in **ZHA** integration is already set up, `auto` also skips
+Zigbee2MQTT: a coordinator can only serve one of them, and Zigbee2MQTT would
+re-form the network ZHA's devices are paired to. Set `ha_zigbee2mqtt_enabled: true`
+only after removing ZHA.
+
 Zigbee2MQTT writes its own `configuration.yaml` (it stores the generated network key
 there), so the playbook only seeds that file once. The MQTT credentials, serial port
 and frontend settings come from `secrets/zigbee2mqtt.env` and always override it.
