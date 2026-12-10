@@ -1,0 +1,213 @@
+---
+# Optional HTTPS for Home Assistant through a Caddy reverse proxy.
+#
+#   ha_https_challenge: acme-dns  (default) Let's Encrypt validates the domain
+#       through DNS: _acme-challenge.<domain> is a CNAME to an acme-dns account
+#       that Caddy updates. No inbound port is needed for certificates, so Caddy
+#       can listen on any port (ha_https_port, default 8443).
+#   ha_https_challenge: http      Standard HTTP/TLS validation. Needs ports 80
+#       and 443 forwarded to this machine; ha_https_port must be 443.
+#
+# Caddy is only deployed once it can get a certificate (for acme-dns: once the
+# CNAME exists). Until then the summary lists the DNS records to add.
+
+- name: Default HTTPS state
+  ansible.builtin.set_fact:
+    ha_caddy_enabled: false
+    ha_https_pending_records: []
+
+- name: Validate HTTPS settings
+  ansible.builtin.assert:
+    that: "{{ item.ok }}"
+    fail_msg: "{{ item.msg }}"
+    quiet: true
+  loop:
+    - ok: "{{ ha_https_domain is match('^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}$') }}"
+      msg: "ha_https_domain must be a hostname such as home.example.com (not an IP or URL), got '{{ ha_https_domain }}'."
+    - ok: "{{ ha_https_challenge in ['acme-dns', 'http'] }}"
+      msg: "ha_https_challenge must be acme-dns or http, got '{{ ha_https_challenge }}'."
+    - ok: "{{ ha_https_challenge != 'http' or ha_https_port | int == 443 }}"
+      msg: "ha_https_challenge http needs ports 80+443, so ha_https_port must be 443 (got {{ ha_https_port }}). Use acme-dns for other ports."
+    - ok: "{{ ha_https_port | int > 0 and ha_https_port | int < 65536 and ha_https_port | int not in _ha_used_ports }}"
+      msg: "ha_https_port {{ ha_https_port }} is invalid or already used by another service ({{ _ha_used_ports | join(', ') }})."
+  loop_control:
+    label: "{{ item.msg | truncate(60) }}"
+  vars:
+    _ha_used_ports: >-
+      {{ [8123, 6052]
+         + ([ha_port_mqtt | int] if ha_mosquitto_enabled | bool else [])
+         + ([ha_port_zigbee2mqtt | int] if ha_z2m_enabled | bool else [])
+         + ([ha_port_nodered | int] if ha_nodered_enabled | bool else [])
+         + ([5580] if ha_matter_enabled | bool else [])
+         + ([ha_port_codeserver | int] if ha_codeserver_enabled | bool else []) }}
+  when: ha_https_domain | length > 0
+
+# --- Home Assistant: trust the local proxy -----------------------------------
+- name: Read Home Assistant configuration.yaml
+  ansible.builtin.slurp:
+    src: "{{ ha_stack_dir }}/homeassistant/configuration.yaml"
+  register: _ha_config
+  when: ha_https_domain | length > 0
+
+- name: Make sure configuration.yaml has no http section of its own
+  ansible.builtin.assert:
+    that:
+      - >-
+        _ha_config.content | b64decode
+        | regex_replace('(?s)# BEGIN ha-stack https.*?# END ha-stack https[^\n]*', '')
+        | regex_search('(?m)^http:') is none
+    fail_msg: >-
+      {{ ha_stack_dir }}/homeassistant/configuration.yaml already has an `http:`
+      section. Remove it and re-run: while HTTPS is enabled, ha-stack manages
+      the `http:` section itself (reverse-proxy trust and IP banning).
+    quiet: true
+  when: ha_https_domain | length > 0
+
+- name: Trust the local reverse proxy in Home Assistant
+  ansible.builtin.blockinfile:
+    path: "{{ ha_stack_dir }}/homeassistant/configuration.yaml"
+    marker: "# {mark} ha-stack https (managed: set ha_https_domain to change)"
+    marker_begin: BEGIN
+    marker_end: END
+    state: "{{ 'present' if ha_https_domain | length > 0 else 'absent' }}"
+    block: |
+      http:
+        use_x_forwarded_for: true
+        trusted_proxies:
+          - 127.0.0.1
+          - ::1
+      {% if ha_https_ip_ban | bool %}
+        ip_ban_enabled: true
+        login_attempts_threshold: 5
+      {% endif %}
+  notify: Restart homeassistant
+
+- name: Caddy
+  when: ha_https_domain | length > 0
+  block:
+    - name: Create Caddy directories
+      ansible.builtin.file:
+        path: "{{ ha_stack_dir }}/caddy/{{ item.path }}"
+        state: directory
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: etc, mode: "0755" }
+        - { path: data, mode: "0700" }
+        - { path: config, mode: "0755" }
+        - { path: build, mode: "0755" }
+      loop_control:
+        label: "{{ item.path }}"
+
+    # --- acme-dns account (registered once, reused on later runs) -----------
+    - name: Look for a saved acme-dns account
+      ansible.builtin.stat:
+        path: "{{ ha_stack_dir }}/secrets/acme-dns.json"
+      register: _acmedns_file
+      when: ha_https_challenge == 'acme-dns'
+
+    - name: Read the saved acme-dns account
+      ansible.builtin.slurp:
+        src: "{{ ha_stack_dir }}/secrets/acme-dns.json"
+      register: _acmedns_saved
+      when:
+        - ha_https_challenge == 'acme-dns'
+        - _acmedns_file.stat.exists
+
+    - name: Use the saved acme-dns account
+      ansible.builtin.set_fact:
+        ha_acme_dns: "{{ _acmedns_saved.content | b64decode | from_json }}"
+      when:
+        - ha_https_challenge == 'acme-dns'
+        - _acmedns_file.stat.exists
+      no_log: true
+
+    - name: Register an acme-dns account
+      ansible.builtin.uri:
+        url: "{{ ha_acme_dns_server | regex_replace('/+$', '') }}/register"
+        method: POST
+        status_code: [200, 201]
+        return_content: true
+      register: _acmedns_reg
+      when:
+        - ha_https_challenge == 'acme-dns'
+        - (ha_acme_dns | default({})).server_url | default('') != ha_acme_dns_server | regex_replace('/+$', '')
+      no_log: true
+
+    - name: Save the acme-dns account
+      ansible.builtin.copy:
+        dest: "{{ ha_stack_dir }}/secrets/acme-dns.json"
+        content: "{{ _acmedns_reg.json | combine({'server_url': ha_acme_dns_server | regex_replace('/+$', '')}) | to_nice_json }}\n"
+        mode: "0600"
+      when: _acmedns_reg.json is defined
+      no_log: true
+
+    - name: Use the new acme-dns account
+      ansible.builtin.set_fact:
+        ha_acme_dns: "{{ _acmedns_reg.json | combine({'server_url': ha_acme_dns_server | regex_replace('/+$', '')}) }}"
+      when: _acmedns_reg.json is defined
+      no_log: true
+
+    - name: Caddy credentials for acme-dns
+      ansible.builtin.copy:
+        dest: "{{ ha_stack_dir }}/secrets/caddy.env"
+        content: |
+          ACMEDNS_USERNAME={{ ha_acme_dns.username }}
+          ACMEDNS_PASSWORD={{ ha_acme_dns.password }}
+          ACMEDNS_SUBDOMAIN={{ ha_acme_dns.subdomain }}
+          ACMEDNS_SERVER_URL={{ ha_acme_dns.server_url }}
+        mode: "0600"
+      when: ha_https_challenge == 'acme-dns'
+      no_log: true  # compose recreates the container when env_file contents change
+
+    # --- Is the DNS delegation in place? ----------------------------------
+    - name: Install dig
+      ansible.builtin.apt:
+        name: bind9-dnsutils
+        state: present
+      when: ha_https_challenge == 'acme-dns'
+
+    - name: Look up the _acme-challenge CNAME
+      ansible.builtin.command:
+        argv: [dig, +short, +time=3, +tries=2, CNAME, "_acme-challenge.{{ ha_https_domain }}"]
+      register: _acme_cname
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: ha_https_challenge == 'acme-dns'
+
+    - name: Look up the domain itself
+      ansible.builtin.command:
+        argv: [dig, +short, +time=3, +tries=2, "{{ ha_https_domain }}"]
+      register: _https_host
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: ha_https_challenge == 'acme-dns'
+
+    - name: Decide whether Caddy can get a certificate
+      ansible.builtin.set_fact:
+        ha_caddy_enabled: "{{ ha_https_challenge == 'http' or _cname_ok }}"
+        ha_https_pending_records: >-
+          {{ ([] if _host_ok else [ha_https_domain ~ '.  CNAME  <your dynamic DNS name>.'])
+             + ([] if _cname_ok else ['_acme-challenge.' ~ ha_https_domain ~ '.  CNAME  ' ~ ha_acme_dns.fulldomain ~ '.']) }}
+      vars:
+        _cname_ok: >-
+          {{ ha_https_challenge == 'http'
+             or (_acme_cname.stdout | default('') | lower | regex_replace('\.$', '') | trim)
+                == (ha_acme_dns.fulldomain | lower | regex_replace('\.$', '')) }}
+        _host_ok: "{{ ha_https_challenge == 'http' or (_https_host.stdout | default('') | trim | length > 0) }}"
+
+    - name: Write Caddyfile
+      ansible.builtin.template:
+        src: Caddyfile.j2
+        dest: "{{ ha_stack_dir }}/caddy/etc/Caddyfile"
+        mode: "0644"
+      notify: Restart caddy
+
+    - name: Write Caddy build file (Caddy with the acme-dns plugin)
+      ansible.builtin.template:
+        src: caddy.Dockerfile.j2
+        dest: "{{ ha_stack_dir }}/caddy/build/Dockerfile"
+        mode: "0644"
+      register: _caddy_dockerfile
+      when: ha_https_challenge == 'acme-dns'

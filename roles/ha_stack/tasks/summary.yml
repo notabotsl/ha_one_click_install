@@ -4,10 +4,17 @@
     msg: "{{ _lines | select | list }}"
   vars:
     _ip: "{{ ansible_default_ipv4.address | default('localhost') }}"
+    _https_url: "https://{{ ha_https_domain }}{{ '' if ha_https_port | int == 443 else ':' ~ ha_https_port }}"
+    _z2m_skipped: >-
+      Zigbee2MQTT      not deployed ({{ 'ZHA in Home Assistant uses the coordinator'
+      if ha_zigbee_device | length > 0 else 'no coordinator found' }})
+    _https_fwd: "{{ 'TCP 80+443' if ha_https_challenge == 'http' else 'TCP ' ~ ha_https_port }}"
     _lines:
       - "Home Assistant   http://{{ _ip }}:8123  -> create your owner account in the browser"
+      - "{{ ('Home Assistant   ' ~ _https_url ~ '  (router: forward ' ~ _https_fwd ~ ' to ' ~ _ip ~ ')') if ha_caddy_enabled | bool else '' }}"
+      - "{{ ('HTTPS            not active yet for ' ~ ha_https_domain ~ ' (DNS records missing, see below)') if ha_https_domain | length > 0 and not ha_caddy_enabled | bool else '' }}"
       - "{{ ('MQTT broker      ' ~ _ip ~ ':' ~ ha_port_mqtt ~ '  user: ' ~ ha_mqtt_user) if ha_mosquitto_enabled | bool else '' }}"
-      - "{{ ('Zigbee2MQTT      http://' ~ _ip ~ ':' ~ ha_port_zigbee2mqtt ~ '  (' ~ ha_zigbee_device | basename ~ ')') if ha_z2m_enabled | bool else 'Zigbee2MQTT      not deployed (no coordinator found)' }}"
+      - "{{ ('Zigbee2MQTT      http://' ~ _ip ~ ':' ~ ha_port_zigbee2mqtt ~ '  (' ~ ha_zigbee_device | basename ~ ')') if ha_z2m_enabled | bool else _z2m_skipped }}"
       - "{{ ('Node-RED         http://' ~ _ip ~ ':' ~ ha_port_nodered ~ '  user: ' ~ ha_admin_user) if ha_nodered_enabled | bool else '' }}"
       - "{{ ('ESPHome          http://' ~ _ip ~ ':6052  user: ' ~ ha_admin_user) if ha_esphome_enabled | bool else '' }}"
       - "{{ ('Matter server    ws://' ~ _ip ~ ':5580/ws') if ha_matter_enabled | bool else '' }}"
@@ -20,5 +27,18 @@
       - "{{ ('  * MQTT: broker 127.0.0.1, port ' ~ ha_port_mqtt ~ ', user ' ~ ha_mqtt_user ~ ' + mqtt_password  (Zigbee devices appear automatically)') if ha_mosquitto_enabled | bool else '' }}"
       - "{{ '  * ESPHome: devices are discovered automatically once flashed' if ha_esphome_enabled | bool else '' }}"
       - "{{ '  * Matter: URL ws://127.0.0.1:5580/ws' if ha_matter_enabled | bool else '' }}"
+      - "{{ ('  * Settings > System > Network: set the Home Assistant URL (Internet) to ' ~ _https_url) if ha_caddy_enabled | bool else '' }}"
       - "{{ '  * HACS: add the HACS integration and link your GitHub account' if ha_hacs_enabled | bool else '' }}"
       - "{{ '  * Node-RED: install the Home Assistant server node with a long-lived token, URL http://host.docker.internal:8123' if ha_nodered_enabled | bool else '' }}"
+
+- name: HTTPS - DNS records to add
+  ansible.builtin.debug:
+    msg: >-
+      {{ ['Add these records at the DNS host of ' ~ ha_https_domain ~ ':', '']
+         + ha_https_pending_records | map('regex_replace', '^', '    ') | list
+         + ['',
+            ('Then run: sudo ha-stack reconfigure  (HTTPS starts once the _acme-challenge record resolves)'
+             if not ha_caddy_enabled | bool else
+             'HTTPS is set up, but ' ~ ha_https_domain ~ ' does not resolve yet.'),
+            'On the router, forward TCP ' ~ ha_https_port ~ ' to ' ~ (ansible_default_ipv4.address | default('this machine')) ~ ':' ~ ha_https_port ~ '.'] }}
+  when: ha_https_pending_records | length > 0

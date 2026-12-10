@@ -28,6 +28,17 @@ ha_matter_enabled: false               # needs working IPv6 on your LAN
 ha_codeserver_enabled: false           # VS Code in the browser to edit configs
 ha_hacs_enabled: true                  # Home Assistant Community Store
 
+# --- HTTPS (Caddy reverse proxy with automatic Let's Encrypt certificates) ---
+# See "HTTPS" in the README. Empty domain = no HTTPS proxy.
+ha_https_domain: ""                    # e.g. home.example.com
+ha_https_port: 8443                    # port Caddy listens on (forward it on the router)
+# acme-dns: certificates via a DNS CNAME, no inbound ports needed (any port works)
+# http:     certificates via ports 80+443 forwarded to this machine (port must be 443)
+ha_https_challenge: acme-dns
+ha_acme_dns_server: https://auth.acme-dns.io   # or your own acme-dns instance
+ha_https_email: ""                     # optional: Let's Encrypt expiry notices
+ha_https_ip_ban: true                  # ban IPs after repeated failed HA logins
+
 # --- Images (pin tags here if you want reproducible installs) ---------------
 ha_image_homeassistant: ghcr.io/home-assistant/home-assistant:stable
 ha_image_mosquitto: eclipse-mosquitto:2
@@ -36,6 +47,8 @@ ha_image_nodered: nodered/node-red:latest
 ha_image_esphome: ghcr.io/esphome/esphome:stable
 ha_image_matter: ghcr.io/home-assistant-libs/python-matter-server:stable
 ha_image_codeserver: lscr.io/linuxserver/code-server:latest
+ha_image_caddy: caddy:2
+ha_image_caddy_builder: caddy:2-builder
 
 # --- Ports (Home Assistant 8123, ESPHome 6052 and Matter 5580 use host networking)
 ha_port_mqtt: 1883
@@ -74,3 +87,4 @@ ha_backup_enabled: true
 ha_backup_dir: /var/backups/ha-stack
 ha_backup_keep: 7
 ha_backup_on_calendar: "*-*-* 03:30:00"
+ha_backup_before_changes: true         # back up an existing stack before each installer run

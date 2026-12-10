@@ -19,7 +19,7 @@
 set -Eeuo pipefail
 
 REPO_URL="${HA_STACK_REPO:-https://github.com/notabotsl/ha_one_click_install.git}"
-BRANCH="${HA_STACK_BRANCH:-main}"
+BRANCH=""   # --branch, else $HA_STACK_BRANCH, else the saved branch, else main
 SRC_DIR="${HA_STACK_SRC:-/opt/ha-stack-installer}"
 CONFIG_DIR="/etc/ha-stack"
 CONFIG_FILE="${CONFIG_DIR}/config.yml"
@@ -53,12 +53,20 @@ Options (persisted to /etc/ha-stack/config.yml):
   --no-backup             Do not install the daily backup timer
   --with-matter           Deploy the Matter server
   --with-code-server      Deploy code-server (VS Code in the browser)
+  --https DOMAIN          Serve Home Assistant on https://DOMAIN:PORT via Caddy with
+                          a Let's Encrypt certificate (see README, "HTTPS")
+  --https-port PORT       Port Caddy listens on and the router forwards (default 8443)
+  --https-challenge TYPE  acme-dns (default: DNS CNAME, no open ports needed) or
+                          http (needs ports 80+443 forwarded, port must be 443)
+  --acme-dns-server URL   acme-dns server (default: https://auth.acme-dns.io)
+  --https-email EMAIL     Email for Let's Encrypt expiry notices (optional)
+  --no-https              Remove the HTTPS proxy again
 
 One-shot options:
   --update                Pull newer container images during this run
   --local                 Use the directory this script lives in (no git)
   --no-pull               Do not 'git pull' the installer sources
-  --branch NAME           Git branch to install from (default: main)
+  --branch NAME           Git branch to install from (remembered; default: main)
   -h, --help              Show this help
 
 Anything after "--" is passed to ansible-playbook (e.g. -- -e ha_admin_user=me -v).
@@ -69,6 +77,8 @@ EOF
 # Arguments
 # ----------------------------------------------------------------------------
 SCRIPT_PATH="${BASH_SOURCE[0]:-}"
+ORIG_ARGS=("$@")
+UNKNOWN_ARGS=()
 LOCAL_MODE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -83,13 +93,20 @@ while [[ $# -gt 0 ]]; do
     --no-backup)       SETTINGS[ha_backup_enabled]=false ;;
     --with-matter)     SETTINGS[ha_matter_enabled]=true ;;
     --with-code-server) SETTINGS[ha_codeserver_enabled]=true ;;
+    --https)           SETTINGS[ha_https_domain]="${2:?}"; shift ;;
+    --https-port)      SETTINGS[ha_https_port]="${2:?}"; shift ;;
+    --https-challenge) SETTINGS[ha_https_challenge]="${2:?}"; shift ;;
+    --acme-dns-server) SETTINGS[ha_acme_dns_server]="${2:?}"; shift ;;
+    --https-email)     SETTINGS[ha_https_email]="${2:?}"; shift ;;
+    --no-https)        SETTINGS[ha_https_domain]="" ;;
     --update)          EXTRA_ARGS+=(-e ha_update_images=true) ;;
     --local)           LOCAL_MODE=1 ;;
     --no-pull)         UPDATE_SRC=0 ;;
     --branch)          BRANCH="${2:?}"; shift ;;
     -h|--help)         usage; exit 0 ;;
     --)                shift; EXTRA_ARGS+=("$@"); break ;;
-    *)                 usage >&2; die "Unknown option: $1" ;;
+    # Possibly an option added in a newer version: decided after the sources update.
+    *)                 UNKNOWN_ARGS+=("$1") ;;
   esac
   shift
 done
@@ -99,14 +116,24 @@ done
 # ----------------------------------------------------------------------------
 if [[ $EUID -ne 0 ]]; then
   if [[ -n "$SCRIPT_PATH" && -f "$SCRIPT_PATH" ]] && command -v sudo >/dev/null; then
-    exec sudo -E bash "$SCRIPT_PATH" "$@"
+    exec sudo -E bash "$SCRIPT_PATH" "${ORIG_ARGS[@]}"
   fi
   die "Please run as root, e.g.: curl -fsSL <url>/install.sh | sudo bash"
 fi
 
-mkdir -p "$(dirname "$LOG_FILE")"
-exec > >(tee -a "$LOG_FILE") 2>&1
-info "ha-stack installer — $(date -Is) — log: $LOG_FILE"
+if [[ -z "${HA_STACK_REEXEC:-}" ]]; then
+  mkdir -p "$(dirname "$LOG_FILE")"
+  exec > >(tee -a "$LOG_FILE") 2>&1
+  info "ha-stack installer — $(date -Is) — log: $LOG_FILE"
+fi
+
+# Branch: --branch, else $HA_STACK_BRANCH, else the one saved by the last run.
+if [[ -z "$BRANCH" ]]; then
+  BRANCH="${HA_STACK_BRANCH:-}"
+  [[ -n "$BRANCH" || ! -r "$CONFIG_FILE" ]] \
+    || BRANCH="$(sed -n 's/^ha_stack_branch: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$CONFIG_FILE" | tail -n1)"
+  BRANCH="${BRANCH:-main}"
+fi
 
 [[ -r /etc/os-release ]] || die "Cannot detect OS (/etc/os-release missing)."
 # shellcheck disable=SC1091
@@ -154,8 +181,10 @@ if [[ $LOCAL_MODE -eq 1 ]]; then
 elif [[ -d "$SRC_DIR/.git" ]]; then
   if [[ $UPDATE_SRC -eq 1 ]]; then
     info "Updating installer sources in $SRC_DIR ($BRANCH)…"
-    git -C "$SRC_DIR" fetch --quiet origin "$BRANCH"
-    git -C "$SRC_DIR" checkout --quiet "$BRANCH"
+    # Explicit refspec: the checkout is a shallow single-branch clone, so a plain
+    # `git fetch origin <other-branch>` would not create origin/<other-branch>.
+    git -C "$SRC_DIR" fetch --quiet --depth 1 origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+    git -C "$SRC_DIR" checkout --quiet -B "$BRANCH" "origin/$BRANCH"
     git -C "$SRC_DIR" reset --quiet --hard "origin/$BRANCH"
   fi
 else
@@ -163,6 +192,15 @@ else
   git clone --quiet --depth 1 --branch "$BRANCH" "$REPO_URL" "$SRC_DIR"
 fi
 cd "$SRC_DIR"
+
+# Continue with the freshly fetched install.sh, so options added in this version
+# work even when an older copy was started (e.g. by `ha-stack reconfigure`).
+if [[ $LOCAL_MODE -eq 0 && -z "${HA_STACK_REEXEC:-}" ]]; then
+  HA_STACK_REEXEC=1 exec bash "$SRC_DIR/install.sh" --no-pull --branch "$BRANCH" "${ORIG_ARGS[@]}"
+fi
+if [[ ${#UNKNOWN_ARGS[@]} -gt 0 ]]; then
+  usage >&2; die "Unknown option: ${UNKNOWN_ARGS[0]}"
+fi
 
 # ----------------------------------------------------------------------------
 # Ansible (isolated virtualenv, so we get a recent ansible-core everywhere)
@@ -202,6 +240,7 @@ set_conf() {  # set_conf key value  — simple "key: value" upsert
     printf '%s\n' "$line" >>"$CONFIG_FILE"
   fi
 }
+[[ $LOCAL_MODE -eq 1 ]] || SETTINGS[ha_stack_branch]="$BRANCH"
 for key in "${!SETTINGS[@]}"; do set_conf "$key" "${SETTINGS[$key]}"; done
 chmod 600 "$CONFIG_FILE"
 
