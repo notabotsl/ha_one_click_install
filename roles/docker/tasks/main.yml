@@ -78,9 +78,14 @@
     content: |
       #!/bin/sh
       # Managed by ha-stack (roles/docker). Run before dockerd starts: wait until
-      # /etc/resolv.conf lists a DNS server, for at most {{ docker_wait_for_dns }} s.
+      # /etc/resolv.conf lists an IPv4 DNS server, for at most {{ docker_wait_for_dns }} s.
+      # DHCP clients can write an IPv6 (e.g. link-local) server first and add the
+      # IPv4 one seconds later; containers would only get the first. After 60 s
+      # any server is accepted, for IPv6-only networks.
       i=0
-      until grep -qs '^nameserver' /etc/resolv.conf; do
+      while :; do
+          grep -qsE '^nameserver[[:space:]]+[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+' /etc/resolv.conf && exit 0
+          if [ "$i" -ge 60 ] && grep -qs '^nameserver' /etc/resolv.conf; then exit 0; fi
           if [ "$i" -ge {{ docker_wait_for_dns }} ]; then
               echo "no nameserver in /etc/resolv.conf after {{ docker_wait_for_dns }} s, starting anyway"
               exit 0
