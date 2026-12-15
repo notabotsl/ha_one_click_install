@@ -81,6 +81,7 @@ ha_unattended_upgrades: true           # automatic Debian security updates
 docker_manage_daemon_json: true        # log rotation for containers
 docker_log_max_size: 10m
 docker_log_max_file: 3
+docker_wait_for_dns: 90                # at boot, wait up to this many seconds for DNS servers before starting Docker; 0 = off
 
 # --- Watchdog ----------------------------------------------------------------
 # The Debian watchdog daemon runs a health check every few seconds: if Home

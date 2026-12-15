@@ -66,6 +66,58 @@
   when: docker_manage_daemon_json | bool
   notify: Restart docker
 
+# Containers get a copy of /etc/resolv.conf when they start and never see later
+# changes. With Wi-Fi or slow DHCP, Docker can start before the DHCP client has
+# written the DNS servers (network-online.target does not wait for hotplug
+# interfaces), leaving containers without DNS until they are restarted.
+# Only takes effect at the next Docker start: no restart now.
+- name: Install the wait-for-DNS helper
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/ha-stack-wait-dns
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      # Managed by ha-stack (roles/docker). Run before dockerd starts: wait until
+      # /etc/resolv.conf lists a DNS server, for at most {{ docker_wait_for_dns }} s.
+      i=0
+      until grep -qs '^nameserver' /etc/resolv.conf; do
+          if [ "$i" -ge {{ docker_wait_for_dns }} ]; then
+              echo "no nameserver in /etc/resolv.conf after {{ docker_wait_for_dns }} s, starting anyway"
+              exit 0
+          fi
+          i=$((i + 1))
+          sleep 1
+      done
+  when: docker_wait_for_dns | int > 0
+
+- name: Create the Docker unit drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    mode: "0755"
+  when: docker_wait_for_dns | int > 0
+
+- name: Make Docker wait for DNS servers at boot
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/docker.service.d/10-wait-for-dns.conf
+    mode: "0644"
+    content: |
+      # Managed by ha-stack (roles/docker); edits are overwritten.
+      [Service]
+      ExecStartPre=-/usr/local/sbin/ha-stack-wait-dns
+  when: docker_wait_for_dns | int > 0
+  notify: Reload systemd
+
+- name: Remove the wait-for-DNS drop-in when disabled
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/docker.service.d/10-wait-for-dns.conf
+    - /usr/local/sbin/ha-stack-wait-dns
+  when: docker_wait_for_dns | int <= 0
+  notify: Reload systemd
+
 - name: Enable and start Docker
   ansible.builtin.systemd_service:
     name: docker
