@@ -1,0 +1,93 @@
+---
+# Debian "watchdog" daemon plus a health-check script it runs every interval.
+# See watchdog(8) and watchdog.conf(5).
+- name: Install the watchdog daemon and the tools the health check uses
+  ansible.builtin.apt:
+    name: [watchdog, curl, iproute2, iputils-ping, procps]
+    state: present
+
+- name: Look for a hardware watchdog
+  ansible.builtin.stat:
+    path: /dev/watchdog
+  register: _wd_dev
+
+- name: Read the hardware watchdog's maximum timeout
+  ansible.builtin.slurp:
+    src: /sys/class/watchdog/watchdog0/max_timeout
+  register: _wd_max
+  failed_when: false
+
+- name: Decide whether to arm the hardware watchdog
+  ansible.builtin.set_fact:
+    _wd_arm: >-
+      {{ (ha_watchdog_hardware | string | lower == 'auto' and _wd_dev.stat.ischr | default(false))
+         or (ha_watchdog_hardware | string | lower not in ['auto', 'false', 'no', '0'] and ha_watchdog_hardware | bool) }}
+    # 0 or missing = the driver does not report a maximum
+    _wd_timeout: >-
+      {{ [ha_watchdog_timeout | int, (_wd_max.content | default('MA==') | b64decode | trim | int)] | min
+         if (_wd_max.content | default('MA==') | b64decode | trim | int) > 0 else ha_watchdog_timeout | int }}
+
+- name: Refuse to arm a missing hardware watchdog
+  ansible.builtin.assert:
+    that: _wd_dev.stat.ischr | default(false)
+    fail_msg: ha_watchdog_hardware is true but /dev/watchdog does not exist.
+    quiet: true
+  when: _wd_arm | bool
+
+- name: Reboot shortly after a kernel panic
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/90-ha-watchdog.conf
+    content: |
+      # {{ ansible_managed }}
+      # Reboot this many seconds after a kernel panic instead of hanging.
+      kernel.panic = {{ ha_watchdog_kernel_panic }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply kernel.panic
+
+- name: Create watchdog directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /etc/watchdog.d, mode: "0755" }
+    - { path: /var/log/watchdog, mode: "0755" }
+    - { path: /var/lib/ha-watchdog, mode: "0750" }
+    - { path: /var/log/ha-watchdog, mode: "0750" }
+
+- name: Install the health-check script
+  ansible.builtin.template:
+    src: ha-health.sh.j2
+    dest: /etc/watchdog.d/ha-health
+    owner: root
+    group: root
+    mode: "0755"
+    validate: bash -n %s
+
+- name: Write /etc/watchdog.conf
+  ansible.builtin.template:
+    src: watchdog.conf.j2
+    dest: /etc/watchdog.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart watchdog
+
+- name: Let the service start the daemon
+  ansible.builtin.lineinfile:
+    path: /etc/default/watchdog
+    regexp: '^run_watchdog='
+    line: run_watchdog=1
+    create: true
+    mode: "0644"
+  notify: Restart watchdog
+
+- name: Enable and start the watchdog daemon
+  ansible.builtin.systemd_service:
+    name: watchdog
+    enabled: true
+    state: started

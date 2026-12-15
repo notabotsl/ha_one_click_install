@@ -12,3 +12,6 @@
     - role: backup
       tags: [backup]
       when: ha_backup_enabled | bool
+    - role: watchdog
+      tags: [watchdog]
+      when: ha_watchdog_enabled | bool

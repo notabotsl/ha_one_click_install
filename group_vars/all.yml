@@ -82,6 +82,24 @@ docker_manage_daemon_json: true        # log rotation for containers
 docker_log_max_size: 10m
 docker_log_max_file: 3
 
+# --- Watchdog ----------------------------------------------------------------
+# The Debian watchdog daemon runs a health check every few seconds: if Home
+# Assistant stops answering it restarts the container, and if HA, the router or
+# the root filesystem stay broken it reboots (at most once per cause every
+# ha_watchdog_reboot_limit seconds). With a hardware watchdog it also resets a
+# hung kernel. Pause it with: sudo touch /etc/ha-watchdog.disable
+ha_watchdog_enabled: true
+ha_watchdog_hardware: auto             # auto (arm /dev/watchdog if present) | true | false
+ha_watchdog_timeout: 60                # hardware timer, seconds (lowered to the driver's maximum)
+ha_watchdog_interval: 10               # seconds between checks
+ha_watchdog_boot_grace: 300            # no checks this long after boot
+ha_watchdog_ha_url: http://127.0.0.1:8123/manifest.json
+ha_watchdog_ha_grace: 300              # HA down this long: restart the container
+ha_watchdog_net_grace: 300             # default gateway unreachable this long: reboot
+ha_watchdog_restart_cooldown: 900      # minimum seconds between two HA restarts
+ha_watchdog_reboot_limit: 21600        # at most one reboot per cause in this many seconds
+ha_watchdog_kernel_panic: 10           # reboot this many seconds after a kernel panic
+
 # --- Backups -----------------------------------------------------------------
 ha_backup_enabled: true
 ha_backup_dir: /var/backups/ha-stack

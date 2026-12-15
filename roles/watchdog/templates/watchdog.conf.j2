@@ -1,0 +1,27 @@
+# {{ ansible_managed }}
+# Debian watchdog daemon, see watchdog.conf(5) and watchdog(8).
+#
+# The built-in ping/interface checks are not used: they reboot with no rate
+# limit, so a router outage would become a reboot loop. The temperature check
+# is not used: it powers the machine off. /etc/watchdog.d/ha-health does the
+# checks and rate-limits reboots.
+
+{% if _wd_arm | bool %}
+watchdog-device  = /dev/watchdog
+watchdog-timeout = {{ _wd_timeout }}
+{% else %}
+# No hardware watchdog armed (ha_watchdog_hardware: {{ ha_watchdog_hardware }}).
+{% endif %}
+interval         = {{ ha_watchdog_interval }}
+realtime         = yes
+priority         = 1
+
+test-directory   = /etc/watchdog.d
+test-timeout     = 30
+# The daemon keeps feeding the hardware timer while a repair runs, for at most
+# this long (0 would stop feeding it). The longest repair takes about 250 s.
+repair-timeout   = 360
+retry-timeout    = 60
+# 0: a repair that reports success always counts as handled.
+repair-maximum   = 0
+log-dir          = /var/log/watchdog

@@ -1,0 +1,144 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# Health check run by the watchdog daemon (see watchdog(8), "TEST DIRECTORY"):
+#   ha-health test            exit 0 = healthy, otherwise an error code
+#   ha-health repair <code>   exit 0 = handled, non-zero = the daemon reboots
+# Pause tests and repairs: touch /etc/ha-watchdog.disable
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+HA_URL={{ ha_watchdog_ha_url }}
+HA_CONTAINER=homeassistant
+BOOT_GRACE={{ ha_watchdog_boot_grace }}
+HA_GRACE={{ ha_watchdog_ha_grace }}
+NET_GRACE={{ ha_watchdog_net_grace }}
+RESTART_COOLDOWN={{ ha_watchdog_restart_cooldown }}
+REBOOT_LIMIT={{ ha_watchdog_reboot_limit }}
+RUN=/run/ha-watchdog            # lost at reboot
+VAR=/var/lib/ha-watchdog        # survives a reboot
+LOGDIR=/var/log/ha-watchdog     # diagnostics saved before a reboot
+DISABLE=/etc/ha-watchdog.disable
+E_DISK=30                       # EROFS
+E_NET=101                       # ENETUNREACH
+E_HA=111                        # ECONNREFUSED
+
+mkdir -p "$RUN" "$VAR" 2> /dev/null
+now=$(date +%s)
+
+log()   { logger -t ha-watchdog "$*"; }
+# Log a repeated message at most every 15 minutes.
+log_quiet() { [ "$(age "$RUN/log.$1")" -lt 900 ] && return; stamp "$RUN/log.$1"; log "$2"; }
+stamp() { echo "$now" > "$1" 2> /dev/null; }
+age()   { local t; t=$(cat "$1" 2> /dev/null); echo $(( $(date +%s) - ${t:-0} )); }
+
+# Seconds a check has been failing; the clock starts at the first failure.
+down_for() { [ -e "$RUN/$1.since" ] || stamp "$RUN/$1.since"; age "$RUN/$1.since"; }
+is_up()    { rm -f "$RUN/$1.since"; }
+
+disk_ok() { touch "$VAR/.rw" 2> /dev/null; }
+net_ok() {
+    local gw
+    gw=$(ip -4 route show default 2> /dev/null | awk '{print $3; exit}')
+    [ -n "$gw" ] && ping -c 2 -W 2 -q "$gw" > /dev/null 2>&1
+}
+# Some routers never answer ping: only check the gateway once it has
+# answered at least once since boot.
+net_checked() { [ -e "$RUN/net.seen" ]; }
+ha_ok() { curl -fsS -m 5 -o /dev/null "$HA_URL" 2> /dev/null; }
+# Seconds the HA container has been running; empty if it is stopped or does
+# not exist, which is intentional (e.g. `ha-stack stop`): leave it alone. If
+# Docker does not answer, the start time is unknown and only the failure time
+# counts.
+ha_uptime() {
+    local out rc running started
+    out=$(timeout 10 docker container inspect \
+        -f '{{ '{{' }}.State.Running{{ '}}' }} {{ '{{' }}.State.StartedAt{{ '}}' }}' "$HA_CONTAINER" 2> /dev/null)
+    rc=$?
+    [ "$rc" -eq 124 ] && { echo 999999999; return; }   # Docker hung
+    [ "$rc" -eq 0 ] || return
+    read -r running started <<< "$out"
+    [ "$running" = true ] || return
+    started=$(date -d "$started" +%s 2> /dev/null) || { echo 999999999; return; }
+    echo $(( $(date +%s) - started ))
+}
+
+# True at most once per REBOOT_LIMIT for a given cause.
+may_reboot() {
+    if [ "$(age "$VAR/reboot.$1")" -lt "$REBOOT_LIMIT" ]; then
+        log_quiet "$1" "$1: not recovered; already rebooted for this in the last $REBOOT_LIMIT s"
+        return 1
+    fi
+    stamp "$VAR/reboot.$1"; sync
+    log "$1: not recovered, asking the watchdog to reboot"
+    return 0
+}
+
+# Kernel and process state, saved before a reboot. Keeps the 20 newest.
+snapshot() {
+    local d
+    d="$LOGDIR/$(date +%Y%m%d-%H%M%S)-$1"
+    mkdir -p "$d" || return
+    dmesg | tail -n 300 > "$d/dmesg.txt"
+    cat /proc/softirqs /proc/interrupts > "$d/irq.txt" 2> /dev/null
+    top -b -n 1 | head -n 25 > "$d/top.txt"
+    # shellcheck disable=SC2012  # names are timestamps
+    ls -1dt "$LOGDIR"/*/ 2> /dev/null | tail -n +21 | xargs -r rm -rf
+}
+
+do_test() {
+    [ -e "$DISABLE" ] && exit 0
+    [ "$(cut -d. -f1 /proc/uptime)" -lt "$BOOT_GRACE" ] && exit 0
+    disk_ok || exit "$E_DISK"
+    if net_ok; then is_up net; touch "$RUN/net.seen"
+    elif net_checked && [ "$(down_for net)" -ge "$NET_GRACE" ]; then exit "$E_NET"; fi
+    if ha_ok; then
+        is_up ha
+    else
+        # Down time counts from the later of the first failure and the
+        # container start, so a long startup (e.g. a database migration
+        # after an update) gets the full grace period.
+        local up down
+        up=$(ha_uptime)
+        if [ -z "$up" ]; then is_up ha
+        else
+            down=$(down_for ha)
+            [ "$up" -lt "$down" ] && down=$up
+            [ "$down" -ge "$HA_GRACE" ] && exit "$E_HA"
+        fi
+    fi
+    exit 0
+}
+
+repair_net() {
+    may_reboot net || exit 0
+    snapshot net
+    exit 1
+}
+
+repair_ha() {
+    [ "$(age "$RUN/restart.last")" -lt "$RESTART_COOLDOWN" ] && exit 0
+    stamp "$RUN/restart.last"
+    log "Home Assistant not answering, restarting container $HA_CONTAINER"
+    timeout 90 docker restart "$HA_CONTAINER" > /dev/null 2>&1
+    for _ in $(seq 1 30); do
+        sleep 5
+        if ha_ok; then log "Home Assistant recovered after restart"; is_up ha; exit 0; fi
+    done
+    may_reboot ha || exit 0
+    snapshot ha
+    exit 1
+}
+
+case "$1" in
+    test)
+        do_test ;;
+    repair)
+        [ -e "$DISABLE" ] && exit 0
+        case "$2" in
+            "$E_NET")  repair_net ;;
+            "$E_HA")   repair_ha ;;
+            "$E_DISK") log "root filesystem not writable, rebooting"; exit 1 ;;
+            *)         log "repair called with code $2"; may_reboot "code$2" && exit 1; exit 0 ;;
+        esac ;;
+    *)
+        echo "usage: $0 test | repair <code>" >&2; exit 2 ;;
+esac

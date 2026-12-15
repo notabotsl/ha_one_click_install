@@ -25,8 +25,8 @@ Then open `http://<machine-ip>:8123` and create your Home Assistant account.
 
 Host extras: Docker CE from the official repository with container log rotation,
 Bluetooth (BlueZ), Avahi/mDNS, unattended security upgrades, ModemManager disabled
-so it doesn't grab USB radios, a daily backup timer, and the `ha-stack` management
-command.
+so it doesn't grab USB radios, a daily backup timer, a [watchdog](#watchdog) that
+repairs or reboots a stuck machine, and the `ha-stack` management command.
 
 These containers replace the "add-ons" of Home Assistant OS. HA Container has no
 Supervisor, so add-ons run as separate containers in the same compose project.
@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/notabotsl/ha_one_click_install/main
 | `--tz ZONE` | Set the host and container timezone |
 | `--zigbee-device PATH` | Use this coordinator (`/dev/serial/by-id/...`) instead of autodetecting |
 | `--zigbee-adapter TYPE` | `zstack`, `ember`, `deconz`, `zigate` or `zboss` |
-| `--no-zigbee` / `--no-nodered` / `--no-esphome` / `--no-hacs` / `--no-backup` | Leave out that component |
+| `--no-zigbee` / `--no-nodered` / `--no-esphome` / `--no-hacs` / `--no-backup` / `--no-watchdog` | Leave out that component |
 | `--with-matter` / `--with-code-server` | Add that component |
 | `--https DOMAIN` | Serve Home Assistant on `https://DOMAIN:8443` (see [HTTPS](#https-with-your-own-domain)) |
 | `--https-port PORT` / `--https-challenge TYPE` / `--acme-dns-server URL` | HTTPS options, see below |
@@ -223,6 +223,49 @@ sudo ha-stack start
 Copy the archives off the machine as well, for example to a NAS or with
 `rclone`/`restic`. Home Assistant's own backups (Settings → System → Backups) are
 a good second layer.
+
+## Watchdog
+
+The Debian `watchdog` daemon runs `/etc/watchdog.d/ha-health` every 10 seconds
+([watchdog(8)], "TEST DIRECTORY"). Nothing is checked during the first 5
+minutes after boot.
+
+| Problem | For | Action |
+|---|---|---|
+| Home Assistant does not answer on `:8123` (container running) | 5 min, counted from the container start at the earliest | Restart the container. If it is still down 150 s later, reboot |
+| Default gateway does not answer ping (checked only once it has answered since boot) | 5 min | Reboot |
+| Root filesystem not writable | at once | Reboot |
+
+Reboots are limited to one per cause every 6 hours, and HA restarts to one
+per 15 minutes, so a router outage cannot become a reboot loop. A stopped
+HA container (`ha-stack stop`) is left alone. Before a reboot,
+`dmesg`, `/proc/interrupts` and `top` are saved in `/var/log/ha-watchdog/`
+(the newest 20 are kept). Actions are logged: `journalctl -t ha-watchdog`.
+A kernel panic reboots after 10 s (`kernel.panic`).
+
+If the machine has a hardware watchdog (`/dev/watchdog`), the daemon arms it
+with a 60 s timeout, so a hung kernel is reset too
+(`ha_watchdog_hardware: auto`; `false` to leave it unarmed). The daemon's
+built-in `ping` and `temperature` checks are not used: ping reboots with no
+rate limit, and the temperature check powers the machine off
+([watchdog.conf(5)]).
+
+- **Pause** (maintenance, router work): `sudo touch /etc/ha-watchdog.disable`;
+  remove the file to resume. The hardware timer keeps being fed.
+- **Test the check** without acting: `sudo /etc/watchdog.d/ha-health test; echo $?`
+  (0 = healthy, 30 = disk, 101 = network, 111 = Home Assistant).
+- **Disarm**: set `ha_watchdog_hardware: false` and reconfigure, or
+  `sudo systemctl stop watchdog wd_keepalive`. On a clean stop the daemon
+  disarms the timer, unless the driver was loaded with `nowayout=1`.
+  Debian starts `wd_keepalive` when `watchdog` stops, which keeps the
+  timer fed, so stop both.
+- **Turn off**: `sudo ha-stack reconfigure --no-watchdog`, then
+  `sudo systemctl disable --now watchdog`.
+
+Settings (`ha_watchdog_*`) are in `group_vars/all.yml`.
+
+[watchdog(8)]: https://manpages.debian.org/trixie/watchdog/watchdog.8.en.html
+[watchdog.conf(5)]: https://manpages.debian.org/trixie/watchdog/watchdog.conf.5.en.html
 
 ## Security notes
 

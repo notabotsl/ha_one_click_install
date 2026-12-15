@@ -1,0 +1,12 @@
+---
+# Safe while armed: on SIGTERM the daemon writes the magic close character
+# before exiting, then starts again with the new configuration.
+- name: Apply kernel.panic
+  ansible.builtin.command:
+    argv: [sysctl, -p, /etc/sysctl.d/90-ha-watchdog.conf]
+  changed_when: true
+
+- name: Restart watchdog
+  ansible.builtin.systemd_service:
+    name: watchdog
+    state: restarted

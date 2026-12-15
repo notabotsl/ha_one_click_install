@@ -51,6 +51,7 @@ Options (persisted to /etc/ha-stack/config.yml):
   --no-esphome            Do not deploy ESPHome
   --no-hacs               Do not install HACS
   --no-backup             Do not install the daily backup timer
+  --no-watchdog           Do not install the watchdog (self-repair and reboot)
   --with-matter           Deploy the Matter server
   --with-code-server      Deploy code-server (VS Code in the browser)
   --https DOMAIN          Serve Home Assistant on https://DOMAIN:PORT via Caddy with
@@ -91,6 +92,7 @@ while [[ $# -gt 0 ]]; do
     --no-esphome)      SETTINGS[ha_esphome_enabled]=false ;;
     --no-hacs)         SETTINGS[ha_hacs_enabled]=false ;;
     --no-backup)       SETTINGS[ha_backup_enabled]=false ;;
+    --no-watchdog)     SETTINGS[ha_watchdog_enabled]=false ;;
     --with-matter)     SETTINGS[ha_matter_enabled]=true ;;
     --with-code-server) SETTINGS[ha_codeserver_enabled]=true ;;
     --https)           SETTINGS[ha_https_domain]="${2:?}"; shift ;;
