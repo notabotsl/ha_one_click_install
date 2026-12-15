@@ -255,12 +255,12 @@ rate limit, and the temperature check powers the machine off
 - **Test the check** without acting: `sudo /etc/watchdog.d/ha-health test; echo $?`
   (0 = healthy, 30 = disk, 101 = network, 111 = Home Assistant).
 - **Disarm**: set `ha_watchdog_hardware: false` and reconfigure, or
-  `sudo systemctl stop watchdog wd_keepalive`. On a clean stop the daemon
-  disarms the timer, unless the driver was loaded with `nowayout=1`.
-  Debian starts `wd_keepalive` when `watchdog` stops, which keeps the
-  timer fed, so stop both.
+  `sudo systemctl stop watchdog && sudo systemctl stop wd_keepalive`. On a
+  clean stop the daemon disarms the timer, unless the driver was loaded with
+  `nowayout=1`. Debian starts `wd_keepalive` when `watchdog` stops, which
+  keeps the timer fed, so stop it second.
 - **Turn off**: `sudo ha-stack reconfigure --no-watchdog`, then
-  `sudo systemctl disable --now watchdog`.
+  `sudo systemctl disable --now watchdog && sudo systemctl stop wd_keepalive`.
 
 Settings (`ha_watchdog_*`) are in `group_vars/all.yml`.
 

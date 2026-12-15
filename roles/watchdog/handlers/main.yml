@@ -1,12 +1,21 @@
 ---
-# Safe while armed: on SIGTERM the daemon writes the magic close character
-# before exiting, then starts again with the new configuration.
-- name: Apply kernel.panic
-  ansible.builtin.command:
-    argv: [sysctl, -p, /etc/sysctl.d/90-ha-watchdog.conf]
-  changed_when: true
-
-- name: Restart watchdog
+# Not `state: restarted`: Debian's watchdog.service starts wd_keepalive.service
+# when it stops (ExecStopPost fails on purpose, OnFailure=wd_keepalive), and the
+# two units conflict, so systemd cancels the restart job. Stop, then start:
+# starting watchdog stops wd_keepalive. The hardware timer stays fed throughout
+# (the daemon disarms it on SIGTERM and wd_keepalive feeds it meanwhile).
+- name: Stop watchdog
+  listen: Restart watchdog
   ansible.builtin.systemd_service:
     name: watchdog
-    state: restarted
+    state: stopped
+
+- name: Start watchdog
+  listen: Restart watchdog
+  ansible.builtin.systemd_service:
+    name: watchdog
+    state: started
+  register: _wd_start
+  retries: 3
+  delay: 3
+  until: _wd_start is succeeded
