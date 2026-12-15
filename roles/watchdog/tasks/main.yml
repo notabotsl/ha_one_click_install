@@ -38,7 +38,7 @@
   ansible.builtin.copy:
     dest: /etc/sysctl.d/90-ha-watchdog.conf
     content: |
-      # {{ ansible_managed }}
+      # Managed by ha-stack (roles/watchdog); edits are overwritten.
       # Reboot this many seconds after a kernel panic instead of hanging.
       kernel.panic = {{ ha_watchdog_kernel_panic }}
     owner: root
